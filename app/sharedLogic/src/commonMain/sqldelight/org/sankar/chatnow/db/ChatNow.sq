@@ -1,0 +1,98 @@
+CREATE TABLE LocalMessage (
+    local_id TEXT NOT NULL PRIMARY KEY,
+    server_id TEXT,
+    conversation_id TEXT NOT NULL,
+    sender_phone TEXT NOT NULL,
+    text_content TEXT,
+    reply_to_local_id TEXT,
+    reply_to_server_id TEXT,
+    status TEXT NOT NULL DEFAULT 'not_sent',
+    created_at TEXT NOT NULL,
+    edited_at TEXT,
+    deleted_at TEXT,
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    send_error TEXT,
+    created_at_epoch INTEGER NOT NULL
+);
+
+CREATE INDEX idx_local_msg_conv ON LocalMessage(conversation_id, created_at_epoch DESC);
+CREATE INDEX idx_local_msg_status ON LocalMessage(status);
+CREATE INDEX idx_local_msg_server_id ON LocalMessage(server_id);
+
+CREATE TABLE SendQueue (
+    local_id TEXT NOT NULL PRIMARY KEY REFERENCES LocalMessage(local_id),
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    next_retry_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_send_queue_retry ON SendQueue(next_retry_at);
+
+-- All queries:
+
+selectMessagesByConversation:
+SELECT * FROM LocalMessage
+WHERE conversation_id = ?
+ORDER BY created_at_epoch DESC
+LIMIT ? OFFSET ?;
+
+selectMessagesBefore:
+SELECT * FROM LocalMessage
+WHERE conversation_id = ? AND created_at_epoch < ?
+ORDER BY created_at_epoch DESC
+LIMIT ?;
+
+insertLocalMessage:
+INSERT OR REPLACE INTO LocalMessage(
+    local_id, server_id, conversation_id, sender_phone, text_content,
+    reply_to_local_id, reply_to_server_id, status, created_at, edited_at, deleted_at,
+    attachments_json, send_error, created_at_epoch
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateStatusByLocalId:
+UPDATE LocalMessage SET status = ? WHERE local_id = ?;
+
+updateStatusByServerId:
+UPDATE LocalMessage SET status = ? WHERE server_id = ?;
+
+linkServerId:
+UPDATE LocalMessage SET server_id = ?, status = 'sent' WHERE local_id = ?;
+
+updateSendError:
+UPDATE LocalMessage SET status = 'not_sent', send_error = ? WHERE local_id = ?;
+
+selectPendingSends:
+SELECT lm.* FROM LocalMessage lm
+INNER JOIN SendQueue sq ON lm.local_id = sq.local_id
+WHERE sq.next_retry_at IS NULL OR sq.next_retry_at <= ?
+ORDER BY lm.created_at_epoch ASC;
+
+insertSendQueue:
+INSERT OR REPLACE INTO SendQueue(local_id, retry_count, last_error, next_retry_at, created_at)
+VALUES (?, ?, ?, ?, ?);
+
+deleteFromSendQueue:
+DELETE FROM SendQueue WHERE local_id = ?;
+
+updateSendQueueRetry:
+UPDATE SendQueue SET retry_count = retry_count + 1, last_error = ?, next_retry_at = ? WHERE local_id = ?;
+
+selectLatestMessage:
+SELECT * FROM LocalMessage
+WHERE conversation_id = ?
+ORDER BY created_at_epoch DESC
+LIMIT 1;
+
+selectUnreadCount:
+SELECT COUNT(*) FROM LocalMessage
+WHERE conversation_id = ? AND sender_phone != ? AND status != 'seen';
+
+selectConversationIds:
+SELECT DISTINCT conversation_id FROM LocalMessage;
+
+getMessageByLocalId:
+SELECT * FROM LocalMessage WHERE local_id = ?;
+
+getMessageByServerId:
+SELECT * FROM LocalMessage WHERE server_id = ?;
