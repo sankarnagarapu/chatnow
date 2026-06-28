@@ -1,0 +1,26 @@
+*.iml
+.kotlin
+.gradle
+**/build/
+xcuserdata
+!src/**/build/
+local.properties
+.idea
+.DS_Store
+captures
+.externalNativeBuild
+.cxx
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj
+!*.xcodeproj/xcshareddata/
+!*.xcodeproj/project.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+**/xcshareddata/WorkspaceSettings.xcsettings
+node_modules/
+.run/
+# Auto-generated random JWT secret for local server development
+server/.jwt_secret
+# Telegram bot token for local server development (get yours from @BotFather)
+server/.telegram_token
+# Database password for local PostgreSQL development
+server/.pg_password
