@@ -47,11 +47,12 @@ class ChatRepository(
     // ─── Conversations ──────────────────────────────────────────────────────
 
     suspend fun getConversations(): List<ConversationDto> {
-        val response = client.get("$serverUrl/api/conversations") { auth() }
-        if (response.status == HttpStatusCode.OK) {
-            return response.body<ConversationListResponse>().conversations
-        }
-        return emptyList()
+        return try {
+            val response = client.get("$serverUrl/api/conversations") { auth() }
+            if (response.status == HttpStatusCode.OK) {
+                response.body<ConversationListResponse>().conversations
+            } else emptyList()
+        } catch (_: Exception) { emptyList() }
     }
 
     suspend fun createConversation(participantPhone: String, type: String = "individual", name: String? = null): ConversationDto? {
@@ -128,6 +129,7 @@ class ChatRepository(
 
     // ─── WebSocket ──────────────────────────────────────────────────────────
 
+    @Volatile
     private var webSocketSession: WebSocketSession? = null
     private var wsJob: Job? = null
 
@@ -146,20 +148,39 @@ class ChatRepository(
                     val token = getAccessToken() ?: break
                     client.webSocket("$serverUrl/ws/chat?token=$token") {
                         webSocketSession = this
-                        for (frame in incoming) {
-                            if (frame is Frame.Text) {
-                                val text = frame.readText()
+
+                        // Launch a heartbeat coroutine that sends ping every 30s
+                        val heartbeatJob = launch {
+                            while (isActive) {
+                                delay(30_000)
                                 try {
-                                    val wsFrame = Json.decodeFromString<WsFrame>(text)
-                                    _incomingFrames.emit(wsFrame)
-                                } catch (_: Exception) { }
+                                    val pingFrame = Json.encodeToString(WsFrame.serializer(), WsFrame(type = "ping"))
+                                    send(Frame.Text(pingFrame))
+                                } catch (_: Exception) { break }
                             }
+                        }
+
+                        try {
+                            for (frame in incoming) {
+                                if (frame is Frame.Text) {
+                                    val text = frame.readText()
+                                    try {
+                                        val wsFrame = Json.decodeFromString<WsFrame>(text)
+                                        // Use tryEmit instead of emit to avoid blocking frame processing
+                                        _incomingFrames.tryEmit(wsFrame)
+                                    } catch (_: Exception) { }
+                                }
+                            }
+                        } finally {
+                            heartbeatJob.cancel()
+                            webSocketSession = null
                         }
                     }
                 } catch (_: CancellationException) {
                     break
                 } catch (_: Exception) {
                     // Connection failed, wait before retry
+                    webSocketSession = null
                     delay(3000)
                 }
             }

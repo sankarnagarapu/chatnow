@@ -1,5 +1,7 @@
 package org.sankar.chatnow
 
+import com.auth0.jwt.JWT
+import com.auth0.jwt.algorithms.Algorithm
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
@@ -67,12 +69,23 @@ fun Application.module(jwtSecret: String = loadJwtSecret()) {
         })
     }
 
-    install(WebSockets)
+    install(WebSockets) {
+        pingPeriod = 30_000 // 30 seconds — matches client heartbeat
+        timeout = 15_000
+        maxFrameSize = Long.MAX_VALUE
+        masking = false
+    }
 
     install(Authentication) {
         jwt("jwt-auth") {
+            realm = "chatnow"
+            verifier(
+                JWT.require(Algorithm.HMAC256(jwtSecret))
+                    .acceptLeeway(5)
+                    .build()
+            )
             validate { credential ->
-                val phone = jwtService.validateAccessToken(credential.payload.getClaim("token")?.asString() ?: "")
+                val phone = credential.payload.getClaim("phone")?.asString()
                 if (phone != null) JWTPrincipal(credential.payload) else null
             }
         }

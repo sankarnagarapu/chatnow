@@ -9,34 +9,48 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * In-memory WebSocket session manager.
  *
- * Maintains a mapping of phone_number → WebSocketSession so the server
- * can deliver real-time frames to connected clients.
+ * Maintains a mapping of phone_number → set of WebSocketServerSession so the server
+ * can deliver real-time frames to all connected devices for the same user.
  */
 object WebSocketManager {
-    private val sessions = ConcurrentHashMap<String, WebSocketServerSession>()
+    private val sessions = ConcurrentHashMap<String, MutableSet<WebSocketServerSession>>()
 
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
     fun register(phone: String, session: WebSocketServerSession) {
-        sessions[phone] = session
+        sessions.computeIfAbsent(phone) { ConcurrentHashMap.newKeySet() }.add(session)
     }
 
-    fun unregister(phone: String) {
-        sessions.remove(phone)
+    fun unregister(phone: String, session: WebSocketServerSession) {
+        sessions.computeIfPresent(phone) { _, set ->
+            set.remove(session)
+            if (set.isEmpty()) null else set
+        }
     }
 
-    fun isConnected(phone: String): Boolean = sessions.containsKey(phone)
+    fun isConnected(phone: String): Boolean =
+        sessions[phone]?.any { it.isActive } == true
 
     /**
-     * Send a frame to a specific user.
+     * Send a frame to all sessions for a specific user.
+     * Stale sessions are cleaned up on send failure.
      */
     suspend fun sendToUser(phone: String, frame: WsFrame) {
-        val session = sessions[phone] ?: return
-        try {
-            val text = json.encodeToString(frame)
-            session.send(Frame.Text(text))
-        } catch (_: Exception) {
-            sessions.remove(phone)
+        val userSessions = sessions[phone] ?: return
+        val stale = mutableListOf<WebSocketServerSession>()
+        val text = json.encodeToString(frame)
+        for (session in userSessions) {
+            try {
+                session.send(Frame.Text(text))
+            } catch (_: Exception) {
+                stale.add(session)
+            }
+        }
+        if (stale.isNotEmpty()) {
+            sessions.computeIfPresent(phone) { _, set ->
+                set.removeAll(stale)
+                if (set.isEmpty()) null else set
+            }
         }
     }
 

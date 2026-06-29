@@ -100,15 +100,13 @@ class ChatStore(
         scope.launch {
             _isLoading.value = true
             val conversations = repository.getConversations()
-            // Build name map
-            val nameMap = mutableMapOf<String, String>()
-            // Get titles for all conversations
             _state.update {
                 it.copy(
                     conversations = conversations,
                     isLoading = false,
                 )
             }
+            _isLoading.value = false
         }
     }
 

@@ -39,9 +39,9 @@ fun Route.chatRoutes(jwtService: JwtService) {
                 }
             }
         } catch (_: Exception) {
-            // Connection closed
+            // Connection closed (normal cleanup)
         } finally {
-            WebSocketManager.unregister(phone)
+            WebSocketManager.unregister(phone, this)
         }
     }
 
