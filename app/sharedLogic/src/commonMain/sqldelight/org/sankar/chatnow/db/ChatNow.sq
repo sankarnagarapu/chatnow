@@ -29,6 +29,24 @@ CREATE TABLE SendQueue (
 
 CREATE INDEX idx_send_queue_retry ON SendQueue(next_retry_at);
 
+CREATE TABLE message (
+    id TEXT NOT NULL PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    server_seq INTEGER,
+    status TEXT NOT NULL DEFAULT 'PENDING'
+);
+
+CREATE TABLE sync_state (
+    conversation_id TEXT NOT NULL PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX message_by_convo ON message(conversation_id, server_seq, created_at);
+CREATE INDEX message_pending ON message(status) WHERE status = 'PENDING';
+
 -- All queries:
 
 selectMessagesByConversation:
@@ -96,3 +114,72 @@ SELECT * FROM LocalMessage WHERE local_id = ?;
 
 getMessageByServerId:
 SELECT * FROM LocalMessage WHERE server_id = ?;
+
+selectThreadMessages:
+SELECT *
+FROM message
+WHERE conversation_id = ?
+ORDER BY COALESCE(server_seq, 9223372036854775807), created_at;
+
+selectAllMessages:
+SELECT *
+FROM message
+ORDER BY conversation_id, COALESCE(server_seq, 9223372036854775807), created_at;
+
+selectPendingMessages:
+SELECT *
+FROM message
+WHERE status = 'PENDING'
+ORDER BY created_at ASC;
+
+insertMessage:
+INSERT OR REPLACE INTO message(
+    id, conversation_id, sender_id, body, created_at, server_seq, status
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+insertPendingMessage:
+INSERT INTO message(
+    id, conversation_id, sender_id, body, created_at, server_seq, status
+) VALUES (?, ?, ?, ?, ?, NULL, 'PENDING');
+
+markMessageStatus:
+UPDATE message
+SET status = ?
+WHERE id = ?;
+
+markAcked:
+UPDATE message
+SET server_seq = ?, status = 'DELIVERED'
+WHERE id = ?;
+
+markRejected:
+UPDATE message
+SET status = 'FAILED'
+WHERE id = ?;
+
+upsertServerMessage:
+INSERT OR REPLACE INTO message(
+    id, conversation_id, sender_id, body, created_at, server_seq, status
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+selectSyncStates:
+SELECT *
+FROM sync_state;
+
+selectMessageConversationIds:
+SELECT DISTINCT conversation_id
+FROM message;
+
+getSyncState:
+SELECT last_seq
+FROM sync_state
+WHERE conversation_id = ?;
+
+insertSyncStateIfAbsent:
+INSERT OR IGNORE INTO sync_state(conversation_id, last_seq)
+VALUES (?, 0);
+
+setCursor:
+UPDATE sync_state
+SET last_seq = ?
+WHERE conversation_id = ?;

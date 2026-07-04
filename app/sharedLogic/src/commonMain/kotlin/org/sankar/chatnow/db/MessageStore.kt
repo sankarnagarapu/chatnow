@@ -37,8 +37,8 @@ interface MessageStore {
 }
 
 /** Shared SQLDelight-backed implementation for Android/iOS/JVM. */
-internal class SqlDelightMessageStore(private val db: ChatNowDatabase) : MessageStore {
-    private val queries = db.chatNowQueries
+internal class SqlDelightMessageStore(internal val database: ChatNowDatabase) : MessageStore {
+    private val queries = database.chatNowQueries
 
     override fun observeMessages(conversationId: String): Flow<List<LocalMessage>> {
         return queries.selectMessagesByConversation(conversationId, 200L, 0L)

@@ -4,18 +4,15 @@ import io.ktor.client.*
 import io.ktor.client.call.*
 import io.ktor.client.plugins.*
 import io.ktor.client.plugins.contentnegotiation.*
-import io.ktor.client.plugins.websocket.*
 import io.ktor.client.request.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
-import io.ktor.websocket.*
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.Json
 
 /**
- * HTTP + WebSocket client for all chat operations.
+ * HTTP REST client for all chat API operations.
  *
+ * WebSocket lifecycle is handled by [ChatWebSocketClient].
  * Follows the same pattern as [org.sankar.chatnow.auth.AuthRepository].
  */
 class ChatRepository(
@@ -28,7 +25,6 @@ class ChatRepository(
             install(ContentNegotiation) {
                 json(Json { ignoreUnknownKeys = true; encodeDefaults = true })
             }
-            install(WebSockets)
             install(HttpTimeout) {
                 requestTimeoutMillis = 30_000
                 connectTimeoutMillis = 15_000
@@ -126,86 +122,4 @@ class ChatRepository(
             else emptyList()
         } catch (_: Exception) { emptyList() }
     }
-
-    // ─── WebSocket ──────────────────────────────────────────────────────────
-
-    @Volatile
-    private var webSocketSession: WebSocketSession? = null
-    private var wsJob: Job? = null
-
-    private val _incomingFrames = MutableSharedFlow<WsFrame>(extraBufferCapacity = 64)
-    val incomingFrames: SharedFlow<WsFrame> = _incomingFrames.asSharedFlow()
-
-    /**
-     * Start a WebSocket connection in the given coroutine scope.
-     * The connection auto-reconnects on failure.
-     */
-    fun connectWebSocket(scope: CoroutineScope) {
-        wsJob?.cancel()
-        wsJob = scope.launch(Dispatchers.Default) {
-            while (isActive) {
-                try {
-                    val token = getAccessToken() ?: break
-                    client.webSocket("$serverUrl/ws/chat?token=$token") {
-                        webSocketSession = this
-
-                        // Launch a heartbeat coroutine that sends ping every 30s
-                        val heartbeatJob = launch {
-                            while (isActive) {
-                                delay(30_000)
-                                try {
-                                    val pingFrame = Json.encodeToString(WsFrame.serializer(), WsFrame(type = "ping"))
-                                    send(Frame.Text(pingFrame))
-                                } catch (_: Exception) { break }
-                            }
-                        }
-
-                        try {
-                            for (frame in incoming) {
-                                if (frame is Frame.Text) {
-                                    val text = frame.readText()
-                                    try {
-                                        val wsFrame = Json.decodeFromString<WsFrame>(text)
-                                        // Use tryEmit instead of emit to avoid blocking frame processing
-                                        _incomingFrames.tryEmit(wsFrame)
-                                    } catch (_: Exception) { }
-                                }
-                            }
-                        } finally {
-                            heartbeatJob.cancel()
-                            webSocketSession = null
-                        }
-                    }
-                } catch (_: CancellationException) {
-                    break
-                } catch (_: Exception) {
-                    // Connection failed, wait before retry
-                    webSocketSession = null
-                    delay(3000)
-                }
-            }
-        }
-    }
-
-    fun disconnectWebSocket() {
-        wsJob?.cancel()
-        wsJob = null
-        webSocketSession = null
-    }
-
-    suspend fun sendWsFrame(frame: WsFrame) {
-        try {
-            val session = webSocketSession
-            if (session != null) {
-                val text = Json.encodeToString(org.sankar.chatnow.chat.WsFrame.serializer(), frame)
-                session.send(Frame.Text(text))
-            }
-        } catch (_: Exception) { }
-    }
-
-    suspend fun sendTyping(conversationId: String) {
-        sendWsFrame(WsFrame(type = "typing", conversationId = conversationId))
-    }
-
-    fun isWebSocketConnected(): Boolean = webSocketSession != null && webSocketSession?.isActive == true
 }

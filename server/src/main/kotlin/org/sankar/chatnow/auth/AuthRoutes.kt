@@ -5,17 +5,7 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 
-/** Basic E.164 phone validation: starts with +, 8–15 digits total. */
-private fun isValidPhone(phone: String): Boolean =
-    phone.matches(Regex("""^\+[1-9]\d{7,14}$"""))
-
-/** TOTP login rate limiter: 5 attempts per phone per 5 minutes. */
-private val loginRateLimiter = RateLimiter(maxAttempts = 5, windowSeconds = 300)
-
-/** Registration/recovery rate limiter: 3 attempts per phone per 10 minutes. */
-private val registerRateLimiter = RateLimiter(maxAttempts = 3, windowSeconds = 600)
-
-fun Route.authRoutes(jwtService: JwtService) {
+fun Route.authRoutes(authService: AuthService) {
 
     /**
      * POST /auth/register
@@ -28,32 +18,12 @@ fun Route.authRoutes(jwtService: JwtService) {
                 ErrorResponse("invalid_body", "Request body is required")
             )
 
-        if (!isValidPhone(body.phoneNumber)) {
-            return@post call.respond(
-                HttpStatusCode.BadRequest,
-                ErrorResponse("invalid_phone", "Phone number must be in E.164 format (e.g. +919876543210)")
-            )
+        val result = authService.register(body.phoneNumber)
+        if (result.response != null) {
+            call.respond(HttpStatusCode.OK, result.response)
+        } else {
+            call.respond(result.httpStatus, result.error!!)
         }
-
-        if (!registerRateLimiter.tryAcquire(body.phoneNumber)) {
-            return@post call.respond(
-                HttpStatusCode.TooManyRequests,
-                ErrorResponse("rate_limited", "Too many registration attempts. Try again later.")
-            )
-        }
-
-        if (UserStore.exists(body.phoneNumber)) {
-            return@post call.respond(
-                HttpStatusCode.Conflict,
-                ErrorResponse("already_registered", "This phone number is already registered. Use /auth/recover to regain access.")
-            )
-        }
-
-        val totpSecret = TotpService.generateSecret()
-        UserStore.register(body.phoneNumber, totpSecret)
-
-        val response = jwtService.generateTokens(body.phoneNumber, totpSecret = totpSecret)
-        call.respond(HttpStatusCode.OK, response)
     }
 
     /**
@@ -68,26 +38,12 @@ fun Route.authRoutes(jwtService: JwtService) {
                 ErrorResponse("invalid_body", "Request body is required")
             )
 
-        val user = UserStore.findByPhone(body.phoneNumber)
-            ?: return@post call.respond(
-                HttpStatusCode.NotFound,
-                ErrorResponse("not_registered", "No account found for this phone number. Use /auth/register.")
-            )
-
-        if (!registerRateLimiter.tryAcquire("recover:${body.phoneNumber}")) {
-            return@post call.respond(
-                HttpStatusCode.TooManyRequests,
-                ErrorResponse("rate_limited", "Too many recovery attempts. Try again later.")
-            )
+        val result = authService.recover(body.phoneNumber)
+        if (result.response != null) {
+            call.respond(HttpStatusCode.OK, result.response)
+        } else {
+            call.respond(result.httpStatus, result.error!!)
         }
-
-        val newSecret = TotpService.generateSecret()
-        UserStore.rotateSecret(body.phoneNumber, newSecret)
-        // Invalidate all existing refresh tokens — the old device can no longer refresh
-        RefreshTokenStore.invalidateAll(body.phoneNumber)
-
-        val response = jwtService.generateTokens(body.phoneNumber, totpSecret = newSecret)
-        call.respond(HttpStatusCode.OK, response)
     }
 
     /**
@@ -102,29 +58,12 @@ fun Route.authRoutes(jwtService: JwtService) {
                 ErrorResponse("invalid_body", "Request body is required")
             )
 
-        val user = UserStore.findByPhone(body.phoneNumber)
-            ?: return@post call.respond(
-                HttpStatusCode.NotFound,
-                ErrorResponse("not_registered", "Phone number not found.")
-            )
-
-        if (!loginRateLimiter.tryAcquire(body.phoneNumber)) {
-            return@post call.respond(
-                HttpStatusCode.TooManyRequests,
-                ErrorResponse("rate_limited", "Too many login attempts. Try again later.")
-            )
+        val result = authService.login(body.phoneNumber, body.otp)
+        if (result.response != null) {
+            call.respond(HttpStatusCode.OK, result.response)
+        } else {
+            call.respond(result.httpStatus, result.error!!)
         }
-
-        if (!TotpService.verify(user.totpSecret, body.otp)) {
-            return@post call.respond(
-                HttpStatusCode.Unauthorized,
-                ErrorResponse("invalid_totp", "Invalid or expired TOTP code.")
-            )
-        }
-
-        // Reset rate limiter on successful login
-        loginRateLimiter.reset(body.phoneNumber)
-        call.respond(HttpStatusCode.OK, jwtService.generateTokens(body.phoneNumber))
     }
 
     /**
@@ -143,29 +82,11 @@ fun Route.authRoutes(jwtService: JwtService) {
                 ErrorResponse("invalid_body", "Request body is required")
             )
 
-        val phone = jwtService.validateRefreshToken(body.refreshToken)
-            ?: return@post call.respond(
-                HttpStatusCode.Unauthorized,
-                ErrorResponse("invalid_token", "Refresh token is invalid or expired.")
-            )
-
-        val jti = jwtService.extractJti(body.refreshToken) ?: return@post call.respond(
-            HttpStatusCode.Unauthorized,
-            ErrorResponse("invalid_token", "Could not extract token ID.")
-        )
-
-        // Consume the old refresh token JTI (single-use)
-        if (!RefreshTokenStore.consume(jti)) {
-            // JTI was already consumed — possible replay attack.
-            // Invalidate all refresh tokens for this user as a precaution.
-            RefreshTokenStore.invalidateAll(phone)
-            return@post call.respond(
-                HttpStatusCode.Unauthorized,
-                ErrorResponse("token_reused", "Refresh token has already been used. All sessions have been invalidated.")
-            )
+        val result = authService.refresh(body.refreshToken)
+        if (result.response != null) {
+            call.respond(HttpStatusCode.OK, result.response)
+        } else {
+            call.respond(result.httpStatus, result.error!!)
         }
-
-        val response = jwtService.generateTokens(phone)
-        call.respond(HttpStatusCode.OK, response)
     }
 }

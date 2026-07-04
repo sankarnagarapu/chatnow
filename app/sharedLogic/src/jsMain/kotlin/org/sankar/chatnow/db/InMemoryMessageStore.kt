@@ -130,3 +130,10 @@ internal class InMemoryMessageStore : MessageStore {
 }
 
 actual fun createMessageStore(): MessageStore = InMemoryMessageStore()
+
+actual fun createOfflineMessageStore(): OfflineMessageStore {
+    error(
+        "Offline sync on web requires SQLDelight's web-worker-driver and an async worker/database init step. " +
+            "The current web app does not initialize the Kotlin/JS database yet."
+    )
+}

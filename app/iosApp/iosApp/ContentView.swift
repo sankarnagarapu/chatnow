@@ -1,5 +1,13 @@
 import SwiftUI
+import Contacts
 import SharedLogic
+
+// MARK: - SwiftUI route (mirrors shared ChatScreen)
+
+enum ChatRoute: Hashable {
+    case contactPicker
+    case chatRoom(conversationId: String, title: String)
+}
 
 // MARK: - SwiftUI observation bridge
 
@@ -32,14 +40,49 @@ final class AuthObserver: ObservableObject {
     }
 }
 
+/// Holder for the current user's phone number so the offline `MessageRepository`
+/// (constructed once at app init, before auth) can read it lazily at send time.
+final class CurrentUserHolder {
+    var phone: String?
+}
+
+/// Bridges the offline `MessageRepository.offlineMessages` StateFlow into a
+/// `@Published` map of `conversationId -> [OfflineMessage]`, grouped by thread.
+/// `OfflineMessage` rows arrive already sorted by the repository (PENDING last
+/// via server_seq COALESCE); we do not re-sort here.
+@MainActor
+final class OfflineMessageObserver: ObservableObject {
+    @Published private(set) var messagesByConversation: [String: [OfflineMessage]] = [:]
+
+    private var task: Task<Void, Never>?
+
+    func observe(_ repository: MessageRepository) {
+        task?.cancel()
+        task = Task { [weak self] in
+            for await all in repository.offlineMessages {
+                guard let self else { return }
+                self.messagesByConversation = Dictionary(grouping: all, by: { $0.conversationId })
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+    }
+}
+
 // MARK: - App entry point
 
 @main
 struct ChatNowApp: App {
     @StateObject private var authObserver = AuthObserver()
     @StateObject private var chatObserver = ChatObserver()
+    @StateObject private var offlineMessageObserver = OfflineMessageObserver()
     private let authStore: AuthStore
     private let chatStore: ChatStore
+    private let messageRepository: MessageRepository
+    private let currentUser = CurrentUserHolder()
 
     init() {
         let storage = TokenStorage()
@@ -57,8 +100,23 @@ struct ChatNowApp: App {
             getAccessToken: { authRepo.getAccessToken() },
             client: ChatRepository.companion.defaultClient()
         )
-        chatStore = ChatStore(repository: chatRepo)
+        let chatWsClient = ChatWebSocketClient(
+            serverUrl: getPlatform().defaultServerUrl,
+            getAccessToken: { authRepo.getAccessToken() }
+        )
+        chatStore = ChatStore(repository: chatRepo, webSocketClient: chatWsClient)
         chatStore.start()
+
+        let offlineStore = createOfflineMessageStore()
+        let nowMillisProvider: () -> SharedLogic.KotlinLong = {
+            SharedLogic.KotlinLong(longLong: Int64(Date().timeIntervalSince1970 * 1000))
+        }
+        messageRepository = MessageRepository(
+            offlineStore: offlineStore,
+            currentUserId: { [weak currentUser] in currentUser?.phone },
+            idGenerator: { generateUlidDefault() },
+            nowMillis: nowMillisProvider
+        )
     }
 
     var body: some Scene {
@@ -67,15 +125,20 @@ struct ChatNowApp: App {
                 authStore: authStore,
                 authObserver: authObserver,
                 chatStore: chatStore,
-                chatObserver: chatObserver
+                chatObserver: chatObserver,
+                messageRepository: messageRepository,
+                offlineMessageObserver: offlineMessageObserver,
+                currentUser: currentUser
             )
             .onAppear {
                 authObserver.observe(authStore)
                 chatObserver.observe(chatStore)
+                offlineMessageObserver.observe(messageRepository)
             }
             .onDisappear {
                 authObserver.stop()
                 chatObserver.stop()
+                offlineMessageObserver.stop()
             }
         }
     }
@@ -88,6 +151,9 @@ struct ContentView: View {
     @ObservedObject var authObserver: AuthObserver
     let chatStore: ChatStore
     @ObservedObject var chatObserver: ChatObserver
+    let messageRepository: MessageRepository
+    @ObservedObject var offlineMessageObserver: OfflineMessageObserver
+    let currentUser: CurrentUserHolder
 
     @State private var phone = ""
     @State private var isRecovery = false
@@ -103,7 +169,7 @@ struct ContentView: View {
             )
 
         case .loggingIn:
-            LoadingView(message: "Signing you in\u2026")
+            LoadingView(message: "Signing you in\u{2026}")
 
         case .biometricRequired(let data):
             BiometricPromptView(
@@ -113,14 +179,14 @@ struct ContentView: View {
             )
 
         case .authenticated(let data):
-            NavigationStack {
-                MainChatView(
-                    phoneNumber: data.phoneNumber,
-                    chatStore: chatStore,
-                    chatObserver: chatObserver,
-                    onLogout: { authStore.logout() }
-                )
-            }
+            MainChatView(
+                phoneNumber: data.phoneNumber,
+                chatStore: chatStore,
+                chatObserver: chatObserver,
+                messageRepository: messageRepository,
+                offlineMessageObserver: offlineMessageObserver,
+                currentUser: currentUser
+            )
 
         case .error(let data):
             PhoneInputView(
@@ -134,57 +200,125 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Main Chat View
+// MARK: - Main Chat View (NavigationStack with back-stack support)
 
 struct MainChatView: View {
     let phoneNumber: String
     let chatStore: ChatStore
     @ObservedObject var chatObserver: ChatObserver
-    let onLogout: () -> Void
+    let messageRepository: MessageRepository
+    @ObservedObject var offlineMessageObserver: OfflineMessageObserver
+    let currentUser: CurrentUserHolder
+    @State private var path = NavigationPath()
+    @State private var inviteShareItem: InviteShareItem?
+
+    /// When the system (swipe gesture) pops the stack we need to sync the store.
+    private func popStoreIfNeeded() {
+        let rootCount = 1 // ConversationList is always the root on the KMP back stack
+        let storeDepth = chatObserver.state.backStack.count
+        if path.count + rootCount < storeDepth {
+            chatStore.popBackStack()
+        }
+    }
+
+    private func openContactPicker() {
+        chatStore.navigateToContactPicker()
+        chatStore.loadContacts()
+        path.append(ChatRoute.contactPicker)
+    }
+
+    private func requestContactsThenOpenPicker() {
+        let status = CNContactStore.authorizationStatus(for: .contacts)
+        if status == .notDetermined {
+            CNContactStore().requestAccess(for: .contacts) { _, _ in
+                DispatchQueue.main.async {
+                    openContactPicker()
+                }
+            }
+        } else {
+            openContactPicker()
+        }
+    }
 
     var body: some View {
-        switch onEnum(of: chatObserver.state.screen) {
-        case .conversationList:
+        NavigationStack(path: $path) {
             ConversationListView(
                 conversations: chatObserver.state.conversations,
                 onConversationTap: { conversation in
                     chatStore.navigateToChatRoom(conversationId: conversation.id)
+                    path.append(
+                        ChatRoute.chatRoom(
+                            conversationId: conversation.id,
+                            title: conversation.name ?? conversation.participants.first ?? "Chat"
+                        )
+                    )
                 },
-                onFabTap: { chatStore.navigateToContactPicker() }
-            )
-
-        case .contactPicker:
-            ContactPickerView(
-                contacts: chatObserver.state.contacts,
-                onContactTap: { contact in
-                    chatStore.createConversation(participantPhone: contact.phoneNumber)
-                },
-                onBack: { chatStore.navigateToConversationList() },
-                onSearch: { chatStore.searchContacts(query: $0) }
-            )
-
-        case .chatRoom(let screen):
-            ChatRoomView(
-                conversationId: screen.conversationId,
-                title: screen.title,
-                messages: chatObserver.state.messages[screen.conversationId] ?? [],
-                currentUserPhone: phoneNumber,
-                onBack: { chatStore.navigateToConversationList() },
-                onSendMessage: { text in
-                    chatStore.sendMessage(conversationId: screen.conversationId, text: text, attachments: [])
-                },
-                onSendAttachment: { attachment in
-                    chatStore.sendMessage(conversationId: screen.conversationId, text: nil, attachments: [attachment])
-                },
-                onMarkRead: { messageId in
-                    chatStore.markRead(conversationId: screen.conversationId, messageId: messageId)
-                },
-                onSendTyping: {
-                    chatStore.sendTyping(conversationId: screen.conversationId)
+                onFabTap: {
+                    requestContactsThenOpenPicker()
                 }
             )
+            .navigationDestination(for: ChatRoute.self) { route in
+                switch route {
+                case .contactPicker:
+                    ContactPickerView(
+                        contacts: chatObserver.state.contacts,
+                        onContactTap: { contact in
+                            chatStore.createConversation(participantPhone: contact.phoneNumber)
+                        },
+                        onInviteTap: { contact in
+                            inviteShareItem = InviteShareItem(
+                                message: "Join me on ChatNow: \(contact.displayName)"
+                            )
+                        },
+                        onBack: {
+                            chatStore.popBackStack()
+                            path.removeLast()
+                        },
+                        onSearch: { chatStore.searchContacts(query: $0) }
+                    )
+
+                case .chatRoom(let conversationId, let title):
+                    OfflineChatRoomView(
+                        conversationId: conversationId,
+                        title: title,
+                        messages: offlineMessageObserver.messagesByConversation[conversationId] ?? [],
+                        currentUserPhone: phoneNumber,
+                        repository: messageRepository,
+                        onBack: {
+                            chatStore.popBackStack()
+                            path.removeLast()
+                        },
+                        onSendAttachment: { attachment in
+                            chatStore.sendMessage(conversationId: conversationId, text: nil, attachments: [attachment])
+                        },
+                        onMarkRead: { messageId in
+                            chatStore.markRead(conversationId: conversationId, messageId: messageId)
+                        },
+                        onSendTyping: {
+                            chatStore.sendTyping(conversationId: conversationId)
+                        }
+                    )
+                }
+            }
+        }
+        .onAppear {
+            currentUser.phone = phoneNumber
+        }
+        .onDisappear {
+            currentUser.phone = nil
+        }
+        .onChange(of: path.count) { _, _ in
+            popStoreIfNeeded()
+        }
+        .sheet(item: $inviteShareItem) { item in
+            ShareSheetView(activityItems: [item.message])
         }
     }
+}
+
+struct InviteShareItem: Identifiable {
+    let id = UUID()
+    let message: String
 }
 
 // MARK: - Phone Input

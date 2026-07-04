@@ -3,6 +3,7 @@ package org.sankar.chatnow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class GreetingTest {
 
@@ -11,12 +12,12 @@ class GreetingTest {
         val greeting = Greeting()
         val result = greeting.greet()
         assertNotNull(result)
-        assert(result.startsWith("Hello, "))
+        assertTrue(result.startsWith("Hello, "))
     }
 
     @Test
     fun defaultServerUrl_isNotEmpty() {
         val greeting = Greeting()
-        assert(greeting.defaultServerUrl.isNotBlank())
+        assertTrue(greeting.defaultServerUrl.isNotBlank())
     }
 }

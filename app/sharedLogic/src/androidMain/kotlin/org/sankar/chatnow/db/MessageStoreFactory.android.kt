@@ -8,10 +8,21 @@ object MessageStoreAndroid {
     fun init(appContext: Context) { context = appContext }
 }
 
-actual fun createMessageStore(): MessageStore {
+private val sharedDriver: AndroidSqliteDriver by lazy {
     val ctx = requireNotNull(MessageStoreAndroid.context) {
         "MessageStoreAndroid.init(context) must be called before accessing the message store"
     }
-    val driver = AndroidSqliteDriver(ChatNowDatabase.Schema, ctx, "chatnow.db")
-    return SqlDelightMessageStore(ChatNowDatabase(driver))
+    AndroidSqliteDriver(ChatNowDatabase.Schema, ctx, "chatnow.db")
+}
+
+private val sharedDatabase: ChatNowDatabase by lazy {
+    ChatNowDatabase(sharedDriver)
+}
+
+actual fun createMessageStore(): MessageStore {
+    return SqlDelightMessageStore(sharedDatabase)
+}
+
+actual fun createOfflineMessageStore(): OfflineMessageStore {
+    return SqlDelightOfflineMessageStore(sharedDatabase)
 }

@@ -20,7 +20,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import org.sankar.chatnow.auth.*
+import org.sankar.chatnow.back.SystemBackHandler
 import org.sankar.chatnow.chat.*
 import org.sankar.chatnow.theme.*
 
@@ -94,13 +96,15 @@ fun App(
                             serverUrl = serverUrl,
                             getAccessToken = { authRepository.getAccessToken() },
                         )
-                        ChatViewModel(chatRepository)
+                        val wsClient = ChatWebSocketClient(
+                            serverUrl = serverUrl,
+                            getAccessToken = { authRepository.getAccessToken() },
+                        )
+                        ChatViewModel(chatRepository, wsClient)
                     }
                     MainChatScreen(
                         phoneNumber = state.phoneNumber,
                         chatViewModel = chatViewModel,
-                        onLogout = { viewModel.logout() },
-                        onThemeToggle = { toggleTheme(themeMode, themeManager) { newMode -> themeMode = newMode } },
                     )
                 }
 
@@ -200,12 +204,24 @@ private fun BiometricPromptScreen(
 private fun MainChatScreen(
     phoneNumber: String,
     chatViewModel: ChatViewModel,
-    onLogout: () -> Unit,
-    onThemeToggle: () -> Unit,
 ) {
     val state by chatViewModel.state.collectAsStateWithLifecycle()
     val isLoading by chatViewModel.isLoading.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val inviteContact = rememberInviteContactLauncher()
+    LaunchedEffect(phoneNumber) {
+        chatViewModel.setCurrentUserId(phoneNumber)
+    }
+    val requestContactsPermission = rememberContactsPermissionRequester { granted ->
+        chatViewModel.navigateToContactPicker()
+        chatViewModel.loadContacts()
+        if (!granted) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Contacts permission is needed to show device contacts")
+            }
+        }
+    }
 
     // Consume one-shot effects (errors, etc.)
     LaunchedEffect(Unit) {
@@ -218,14 +234,23 @@ private fun MainChatScreen(
         }
     }
 
+    // System back pops the back stack. BackHandler fires innermost first,
+    // so ChatRoomScreen's bottom-sheet dismiss fires before this.
+    SystemBackHandler(enabled = true) {
+        chatViewModel.popBackStack()
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
+        // Render the top item of the back stack.
+        // Keys are the hash of the list so AnimatedContent re-keys on push/pop.
+        val currentScreen = state.backStack.last()
         AnimatedContent(
-            targetState = state.screen,
+            targetState = currentScreen,
             transitionSpec = {
                 slideInHorizontally { it } togetherWith
                         slideOutHorizontally { -it }
             },
-            label = "chat_screen_transition",
+            label = "chat_nav",
         ) { screen ->
             when (screen) {
                 is ChatScreen.ConversationList -> {
@@ -234,7 +259,7 @@ private fun MainChatScreen(
                         onConversationClick = { conv ->
                             chatViewModel.navigateToChatRoom(conv.id)
                         },
-                        onFabClick = { chatViewModel.navigateToContactPicker() },
+                        onFabClick = { requestContactsPermission() },
                     )
                 }
 
@@ -244,18 +269,22 @@ private fun MainChatScreen(
                         onContactClick = { contact ->
                             chatViewModel.createConversation(contact.phoneNumber)
                         },
-                        onBackClick = { chatViewModel.navigateToConversationList() },
+                        onInviteClick = inviteContact,
+                        onBackClick = { chatViewModel.popBackStack() },
                         onSearchQuery = { chatViewModel.searchContacts(it) },
                     )
                 }
 
                 is ChatScreen.ChatRoom -> {
+                    val offlineMessages by remember(screen.conversationId) {
+                        chatViewModel.observeOfflineMessages(screen.conversationId)
+                    }.collectAsStateWithLifecycle(initialValue = emptyList())
                     ChatRoomScreen(
                         conversationId = screen.conversationId,
                         title = screen.title,
-                        messages = state.messages[screen.conversationId] ?: emptyList(),
+                        messages = offlineMessages,
                         currentUserPhone = phoneNumber,
-                        onBackClick = { chatViewModel.navigateToConversationList() },
+                        onBackClick = { chatViewModel.popBackStack() },
                         onSendMessage = { text ->
                             chatViewModel.sendMessage(screen.conversationId, text)
                         },
@@ -267,6 +296,9 @@ private fun MainChatScreen(
                         },
                         onSendTyping = {
                             chatViewModel.sendTyping(screen.conversationId)
+                        },
+                        onRetryMessage = { clientMessageId ->
+                            chatViewModel.retryOfflineMessage(clientMessageId)
                         },
                     )
                 }

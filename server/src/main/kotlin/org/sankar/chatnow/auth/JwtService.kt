@@ -22,7 +22,10 @@ private const val CLAIM_TYPE = "type"
  * persisted in the database. On token refresh, the old JTI is consumed
  * (one-time use) — a stolen refresh token can only be used once.
  */
-class JwtService(secret: String) {
+class JwtService(
+    secret: String,
+    private val refreshTokenStore: RefreshTokenStore = RefreshTokenStore.Default,
+) {
     init {
         require(secret.length >= 32) { "JWT_SECRET must be at least 32 characters" }
     }
@@ -55,7 +58,7 @@ class JwtService(secret: String) {
 
         // Persist the refresh token JTI for rotation
         val expiresAt = LocalDateTime.now().plusSeconds(REFRESH_TOKEN_VALIDITY_SECONDS)
-        RefreshTokenStore.consume(refreshJti, phoneNumber, expiresAt)
+        refreshTokenStore.consume(refreshJti, phoneNumber, expiresAt)
 
         return AuthResponse(
             accessToken = accessToken,

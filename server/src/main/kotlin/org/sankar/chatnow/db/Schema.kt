@@ -12,6 +12,7 @@ object Schema {
         const val TABLE = "users"
         const val PHONE_NUMBER = "phone_number"
         const val TOTP_SECRET = "totp_secret"
+        const val DISPLAY_NAME = "display_name"
         const val CREATED_AT = "created_at"
         const val UPDATED_AT = "updated_at"
     }

@@ -5,6 +5,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
@@ -19,8 +22,9 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun MessageBubble(
-    message: MessageDto,
+    message: OfflineMessage,
     isOwn: Boolean,
+    onRetry: () -> Unit,
 ) {
     val alignment = if (isOwn) Alignment.End else Alignment.Start
     val backgroundColor = if (isOwn)
@@ -48,19 +52,11 @@ internal fun MessageBubble(
             shadowElevation = 1.dp,
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                // Text content
-                message.text?.let { text ->
-                    Text(
-                        text = text,
-                        color = textColor,
-                        fontSize = 15.sp,
-                    )
-                }
-
-                // Attachment content
-                message.attachments.forEach { attachment ->
-                    AttachmentContent(attachment = attachment, isOwn = isOwn)
-                }
+                Text(
+                    text = message.body,
+                    color = textColor,
+                    fontSize = 15.sp,
+                )
 
                 // Timestamp + status
                 Row(
@@ -74,22 +70,46 @@ internal fun MessageBubble(
                         fontSize = 10.sp,
                     )
                     if (isOwn) {
-                        val statusStr = message.status?.status
-                        val tint = when (statusStr) {
-                            "read" -> Color(0xFF53BDEB)
+                        val tint = when (message.status) {
+                            OfflineMessageStatus.READ -> Color(0xFF53BDEB)
+                            OfflineMessageStatus.FAILED -> MaterialTheme.colorScheme.error
                             else -> textColor.copy(alpha = 0.6f)
                         }
-                        val desc = when (statusStr) {
-                            "read" -> "Seen"
-                            "delivered" -> "Delivered"
-                            else -> "Sent"
+                        val desc = when (message.status) {
+                            OfflineMessageStatus.PENDING -> "Sending"
+                            OfflineMessageStatus.SENT -> "Sent"
+                            OfflineMessageStatus.DELIVERED -> "Delivered"
+                            OfflineMessageStatus.READ -> "Read"
+                            OfflineMessageStatus.FAILED -> "Failed"
+                        }
+                        val icon = when (message.status) {
+                            OfflineMessageStatus.PENDING -> Icons.Default.Schedule
+                            OfflineMessageStatus.SENT -> Icons.Default.Check
+                            OfflineMessageStatus.DELIVERED,
+                            OfflineMessageStatus.READ -> Icons.Default.DoneAll
+                            OfflineMessageStatus.FAILED -> Icons.Default.ErrorOutline
                         }
                         Icon(
-                            imageVector = Icons.Default.Check,
+                            imageVector = icon,
                             contentDescription = desc,
                             modifier = Modifier.size(14.dp),
                             tint = tint,
                         )
+                        Text(
+                            text = message.status.name.lowercase(),
+                            color = tint,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
+
+                if (isOwn && message.status == OfflineMessageStatus.FAILED) {
+                    TextButton(
+                        onClick = onRetry,
+                        modifier = Modifier.heightIn(min = 28.dp),
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                    ) {
+                        Text("Retry", fontSize = 11.sp)
                     }
                 }
             }
@@ -211,38 +231,45 @@ internal fun formatShortTime(isoTimestamp: String): String {
     } catch (_: Exception) { "" }
 }
 
+internal fun formatShortTime(epochMillis: Long): String {
+    val totalMinutes = (epochMillis / 60_000).mod(24 * 60)
+    val hours = totalMinutes / 60
+    val minutes = totalMinutes % 60
+    return hours.toString().padStart(2, '0') + ":" + minutes.toString().padStart(2, '0')
+}
+
 // ─── Previews ─────────────────────────────────────────────────────────────────
 
 @Preview
 @Composable
 private fun MessageBubbleOwnPreview() {
-    val msg = MessageDto(
+    val msg = OfflineMessage(
         id = "msg-1",
         conversationId = "conv-1",
-        senderPhone = "+1111111111",
-        text = "Hey! Are you coming tonight?",
-        createdAt = "2026-06-28T14:30:00Z",
-        attachments = emptyList(),
-        status = MessageStatusDto(messageId = "msg-1", phoneNumber = "+1111111111", status = "sent"),
+        senderId = "+1111111111",
+        body = "Hey! Are you coming tonight?",
+        createdAt = 1_782_650_000_000,
+        serverSeq = 1,
+        status = OfflineMessageStatus.SENT,
     )
     org.sankar.chatnow.theme.AppTheme(themeMode = org.sankar.chatnow.theme.ThemeMode.LIGHT) {
-        MessageBubble(message = msg, isOwn = true)
+        MessageBubble(message = msg, isOwn = true, onRetry = {})
     }
 }
 
 @Preview
 @Composable
 private fun MessageBubbleOtherPreview() {
-    val msg = MessageDto(
+    val msg = OfflineMessage(
         id = "msg-2",
         conversationId = "conv-1",
-        senderPhone = "+2222222222",
-        text = "Yes, see you at the park!",
-        createdAt = "2026-06-28T14:31:00Z",
-        attachments = emptyList(),
-        status = null,
+        senderId = "+2222222222",
+        body = "Yes, see you at the park!",
+        createdAt = 1_782_650_060_000,
+        serverSeq = 2,
+        status = OfflineMessageStatus.DELIVERED,
     )
     org.sankar.chatnow.theme.AppTheme(themeMode = org.sankar.chatnow.theme.ThemeMode.LIGHT) {
-        MessageBubble(message = msg, isOwn = false)
+        MessageBubble(message = msg, isOwn = false, onRetry = {})
     }
 }

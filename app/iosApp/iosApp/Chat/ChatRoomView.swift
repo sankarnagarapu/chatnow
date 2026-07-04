@@ -14,6 +14,7 @@ struct ChatRoomView: View {
 
     @State private var textInput = ""
     @State private var showAttachmentSheet = false
+    @State private var showSystemContactPicker = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -89,7 +90,7 @@ struct ChatRoomView: View {
                 },
                 onContact: {
                     showAttachmentSheet = false
-                    onSendAttachment(AttachmentPayload.Contact(phoneNumber: "", displayName: ""))
+                    showSystemContactPicker = true
                 },
                 onPoll: {
                     showAttachmentSheet = false
@@ -97,6 +98,17 @@ struct ChatRoomView: View {
                         question: "", options: ["Option 1", "Option 2"],
                         isMultipleChoice: false, votes: [:]
                     ))
+                }
+            )
+        }
+        .sheet(isPresented: $showSystemContactPicker) {
+            SystemContactPickerView(
+                onSelect: { contact in
+                    showSystemContactPicker = false
+                    onSendAttachment(contact)
+                },
+                onCancel: {
+                    showSystemContactPicker = false
                 }
             )
         }

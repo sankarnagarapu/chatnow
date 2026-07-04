@@ -3,7 +3,6 @@ package org.sankar.chatnow.chat
 import io.ktor.server.websocket.*
 import io.ktor.websocket.*
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -14,8 +13,6 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object WebSocketManager {
     private val sessions = ConcurrentHashMap<String, MutableSet<WebSocketServerSession>>()
-
-    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
     fun register(phone: String, session: WebSocketServerSession) {
         sessions.computeIfAbsent(phone) { ConcurrentHashMap.newKeySet() }.add(session)
@@ -29,7 +26,7 @@ object WebSocketManager {
     }
 
     fun isConnected(phone: String): Boolean =
-        sessions[phone]?.any { it.isActive } == true
+        sessions.containsKey(phone) && sessions[phone]?.isNotEmpty() == true
 
     /**
      * Send a frame to all sessions for a specific user.
@@ -38,7 +35,7 @@ object WebSocketManager {
     suspend fun sendToUser(phone: String, frame: WsFrame) {
         val userSessions = sessions[phone] ?: return
         val stale = mutableListOf<WebSocketServerSession>()
-        val text = json.encodeToString(frame)
+        val text = WireJson.encodeToString(frame)
         for (session in userSessions) {
             try {
                 session.send(Frame.Text(text))
@@ -55,11 +52,11 @@ object WebSocketManager {
     }
 
     /**
-     * Send a frame to all participants in a conversation, optionally excluding the sender.
+     * Send a frame to all phones in [participantPhones], optionally excluding [excludePhone].
+     * The caller is responsible for resolving participant phones.
      */
-    suspend fun sendToConversation(conversationId: String, frame: WsFrame, excludePhone: String? = null) {
-        val participants = ConversationStore.getParticipantPhones(conversationId)
-        for (phone in participants) {
+    suspend fun sendToConversation(participantPhones: List<String>, frame: WsFrame, excludePhone: String? = null) {
+        for (phone in participantPhones) {
             if (phone == excludePhone) continue
             sendToUser(phone, frame)
         }

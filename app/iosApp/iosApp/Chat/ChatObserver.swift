@@ -12,7 +12,7 @@ final class ChatObserver: ObservableObject {
     private var loadingTask: Task<Void, Never>?
 
     init() {
-        state = ChatState()
+        state = initialChatState()
     }
 
     func observe(_ store: ChatStore) {

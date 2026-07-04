@@ -22,19 +22,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.sankar.chatnow.back.SystemBackHandler
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatRoomScreen(
     conversationId: String,
     title: String,
-    messages: List<MessageDto>,
+    messages: List<OfflineMessage>,
     currentUserPhone: String,
     onBackClick: () -> Unit,
     onSendMessage: (String?) -> Unit,
     onSendAttachment: (AttachmentPayload) -> Unit,
     onMarkRead: (String) -> Unit,
     onSendTyping: () -> Unit,
+    onRetryMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -133,14 +135,25 @@ fun ChatRoomScreen(
                 items(messages, key = { it.id }) { message ->
                     MessageBubble(
                         message = message,
-                        isOwn = message.senderPhone == currentUserPhone,
+                        isOwn = message.senderId == currentUserPhone,
+                        onRetry = { onRetryMessage(message.id) },
                     )
                 }
             }
         }
     }
 
+    // Contact picker launcher for "Share Contact" attachment
+    val launchContactPicker = rememberContactPickerLauncher { contact ->
+        onSendAttachment(contact)
+    }
+
     // Attachment bottom sheet
+    // Dismiss bottom sheet on system back first, then let outer handler navigate
+    SystemBackHandler(enabled = showAttachmentSheet) {
+        showAttachmentSheet = false
+    }
+
     if (showAttachmentSheet) {
         AttachmentBottomSheet(
             onDismiss = { showAttachmentSheet = false },
@@ -150,7 +163,7 @@ fun ChatRoomScreen(
             },
             onContactSelected = {
                 showAttachmentSheet = false
-                onSendAttachment(it)
+                launchContactPicker()
             },
             onPollSelected = {
                 showAttachmentSheet = false
@@ -176,6 +189,7 @@ private fun ChatRoomScreenEmptyPreview() {
             onSendAttachment = {},
             onMarkRead = {},
             onSendTyping = {},
+            onRetryMessage = {},
         )
     }
 }

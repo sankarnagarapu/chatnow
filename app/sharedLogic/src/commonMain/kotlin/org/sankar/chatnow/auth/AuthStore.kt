@@ -25,6 +25,15 @@ class AuthStore(
     private val biometricAuth: BiometricAuth? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main),
 ) {
+    constructor(
+        repository: AuthRepository,
+        biometricAuth: BiometricAuth?,
+    ) : this(
+        repository = repository,
+        biometricAuth = biometricAuth,
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main),
+    )
+
     private val _state = MutableStateFlow<AuthState>(AuthState.Unauthenticated)
     val state: StateFlow<AuthState> = _state.asStateFlow()
 

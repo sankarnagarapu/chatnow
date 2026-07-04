@@ -14,8 +14,12 @@ import io.ktor.server.routing.*
 import io.ktor.server.websocket.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import org.sankar.chatnow.auth.AuthService
 import org.sankar.chatnow.auth.JwtService
 import org.sankar.chatnow.auth.authRoutes
+import org.sankar.chatnow.chat.ChatService
 import org.sankar.chatnow.chat.chatRoutes
 import org.sankar.chatnow.db.DatabaseConfig
 import org.sankar.chatnow.db.DatabaseManager
@@ -59,6 +63,8 @@ fun main() {
 
 fun Application.module(jwtSecret: String = loadJwtSecret()) {
     val jwtService = JwtService(jwtSecret)
+    val authService = AuthService(jwtService)
+    val chatService = ChatService()
 
     // ─── Plugins ───────────────────────────────────────────────────────────────
     install(ContentNegotiation) {
@@ -70,8 +76,8 @@ fun Application.module(jwtSecret: String = loadJwtSecret()) {
     }
 
     install(WebSockets) {
-        pingPeriod = 30_000 // 30 seconds — matches client heartbeat
-        timeout = 15_000
+        pingPeriod = 30.seconds // matches client heartbeat
+        timeout = 15.seconds
         maxFrameSize = Long.MAX_VALUE
         masking = false
     }
@@ -115,8 +121,8 @@ fun Application.module(jwtSecret: String = loadJwtSecret()) {
             )
         }
 
-        authRoutes(jwtService)
-        chatRoutes(jwtService)
+        authRoutes(authService)
+        chatRoutes(jwtService, chatService)
 
         authenticate("jwt-auth") {
             get("/api/me") {
